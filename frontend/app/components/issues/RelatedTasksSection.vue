@@ -22,8 +22,13 @@
           <span :class="['badge badge-sm', relationBadgeClass(rel.relation_type)]">
             {{ relationLabel(rel.relation_type) }}
           </span>
-          <span class="font-mono text-xs text-base-content/50 shrink-0">{{ rel.related_issue.key }}</span>
-          <span class="text-sm truncate">{{ rel.related_issue.title }}</span>
+          <NuxtLink
+            :to="`/projects/${projectKey}/issues/${rel.related_issue.id}`"
+            class="flex items-center gap-2 min-w-0 hover:underline focus-visible:underline"
+          >
+            <span class="font-mono text-xs text-base-content/50 shrink-0">{{ rel.related_issue.key }}</span>
+            <span class="text-sm truncate">{{ rel.related_issue.title }}</span>
+          </NuxtLink>
         </div>
         <div class="flex items-center gap-2 shrink-0">
           <span class="badge badge-outline badge-xs">{{ rel.related_issue.status }}</span>
