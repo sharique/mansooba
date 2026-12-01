@@ -31,6 +31,7 @@ Four relation types: `blocks`, `is_blocked_by`, `relates_to`, `duplicates`.
 - Reciprocal links are maintained automatically: creating a `blocks` link from A→B also
   creates an `is_blocked_by` link from B→A
 - When an issue is deleted, all its relation records (both directions) are cascade-deleted
+- In an issue's detail view, each related issue is a link to that issue's page (it opens in a new tab like any link); the remove button is separate from the link
 
 ### Labels
 
