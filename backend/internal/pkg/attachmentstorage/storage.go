@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/google/uuid"
+	"github.com/sharique/mansooba/internal/domain"
 )
 
 const maxBytes = 10 * 1024 * 1024 // 10 MB, per FR-004 / spec.md Assumptions
@@ -203,18 +204,18 @@ func (s *Storage) Client() *s3.Client {
 // persisted by the caller — once the write to S3 has succeeded.
 func (s *Storage) Save(ctx context.Context, keyPrefix string, _ string, data []byte, contentType string) (string, error) {
 	if len(data) > maxBytes {
-		return "", fmt.Errorf("file size %d exceeds maximum %d bytes", len(data), maxBytes)
+		return "", fmt.Errorf("%w: file size %d exceeds maximum %d bytes", domain.ErrAttachmentRejected, len(data), maxBytes)
 	}
 
 	ext, ok := allowedTypes[contentType]
 	if !ok {
-		return "", fmt.Errorf("content type %q is not accepted", contentType)
+		return "", fmt.Errorf("%w: content type %q is not accepted", domain.ErrAttachmentRejected, contentType)
 	}
 
 	detected := sniffContentType(data)
 	compatible, known := compatibleDeclaredTypes[detected]
 	if !known || !compatible[contentType] {
-		return "", fmt.Errorf("declared content type %q does not match detected content (sniffed as %q)", contentType, detected)
+		return "", fmt.Errorf("%w: declared content type %q does not match detected content (sniffed as %q)", domain.ErrAttachmentRejected, contentType, detected)
 	}
 
 	key := path.Join(keyPrefix, fmt.Sprintf("%s.%s", uuid.NewString(), ext))
