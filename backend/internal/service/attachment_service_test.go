@@ -3,14 +3,20 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sharique/mansooba/internal/domain"
 	"github.com/sharique/mansooba/internal/dto"
 	"github.com/sharique/mansooba/internal/service"
+	"github.com/sharique/mansooba/pkg/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // ── stubAttachmentRepo ──────────────────────────────────────────────────────
@@ -423,4 +429,97 @@ func TestAttachmentService_Delete_WrongIssueNotFound(t *testing.T) {
 
 	err := svc.Delete(context.Background(), 1, 5, 42)
 	assert.ErrorIs(t, err, domain.ErrNotFound)
+}
+
+// ── what a rejected file's reason may say ───────────────────────────────────
+
+const s3Failure = "write attachment to storage: operation error S3: PutObject, https response error StatusCode: 403, RequestID: ABC123, bucket mansooba-attachments"
+
+// perFileStorage returns the error configured for a file name and succeeds for
+// every other file.
+type perFileStorage struct {
+	errs map[string]error
+}
+
+func (s *perFileStorage) Save(_ context.Context, _ string, filename string, _ []byte, _ string) (string, error) {
+	if err, ok := s.errs[filename]; ok {
+		return "", err
+	}
+	return "issues/stub/" + filename, nil
+}
+func (s *perFileStorage) PresignGet(_ context.Context, key, _ string) (string, error) {
+	return "https://s3.example.com/" + key, nil
+}
+func (s *perFileStorage) Delete(_ context.Context, _ string) error      { return nil }
+func (s *perFileStorage) DeleteAll(_ context.Context, _ []string) error { return nil }
+
+func uploadWithStorage(t *testing.T, storage service.AttachmentStorage, files []dto.AttachmentUploadFile) *dto.AttachmentUploadResult {
+	t.Helper()
+	attachmentRepo, issueRepo, projectRepo, memberRepo, activitySvc, userRepo, _ := newAttachmentTestDeps()
+	issueRepo.issues = append(issueRepo.issues, &domain.Issue{ID: 1, ProjectID: 10, Key: "PROJ-1", ReporterID: 1})
+	projectRepo.projects["PROJ"] = &domain.Project{ID: 10, Key: "PROJ"}
+	memberRepo.members = append(memberRepo.members, &domain.ProjectMember{ProjectID: 10, UserID: 42, Role: "member"})
+	mustCreateUser(t, userRepo, 42, "Alice")
+	svc := service.NewAttachmentService(attachmentRepo, issueRepo, projectRepo, memberRepo, activitySvc, userRepo, storage)
+	result, err := svc.Upload(context.Background(), 1, 42, files)
+	require.NoError(t, err)
+	return result
+}
+
+func TestAttachmentService_Upload_StorageFailureReasonHasNoStorageText(t *testing.T) {
+	result := uploadWithStorage(t, &perFileStorage{errs: map[string]error{"a.png": errors.New(s3Failure)}},
+		[]dto.AttachmentUploadFile{{Filename: "a.png", Data: []byte("x"), ContentType: "image/png"}})
+
+	require.Len(t, result.Rejected, 1)
+	assert.Equal(t, "could not be saved, try again later", result.Rejected[0].Reason)
+	for _, word := range []string{"S3", "RequestID", "bucket", "PutObject", "403"} {
+		assert.NotContains(t, result.Rejected[0].Reason, word)
+	}
+}
+
+func TestAttachmentService_Upload_RejectedFileKeepsItsOwnReasonWithoutPrefix(t *testing.T) {
+	marked := fmt.Errorf("%w: file size 5 exceeds maximum 4 bytes", domain.ErrAttachmentRejected)
+	result := uploadWithStorage(t, &perFileStorage{errs: map[string]error{"big.png": marked}},
+		[]dto.AttachmentUploadFile{{Filename: "big.png", Data: []byte("x"), ContentType: "image/png"}})
+
+	require.Len(t, result.Rejected, 1)
+	assert.Equal(t, "file size 5 exceeds maximum 4 bytes", result.Rejected[0].Reason)
+}
+
+func TestAttachmentService_Upload_MixedBatchReportsEachFile(t *testing.T) {
+	storage := &perFileStorage{errs: map[string]error{
+		"big.png":  fmt.Errorf("%w: file size 5 exceeds maximum 4 bytes", domain.ErrAttachmentRejected),
+		"down.png": errors.New(s3Failure),
+	}}
+	result := uploadWithStorage(t, storage, []dto.AttachmentUploadFile{
+		{Filename: "ok.png", Data: []byte("x"), ContentType: "image/png"},
+		{Filename: "big.png", Data: []byte("x"), ContentType: "image/png"},
+		{Filename: "down.png", Data: []byte("x"), ContentType: "image/png"},
+	})
+
+	require.Len(t, result.Uploaded, 1)
+	assert.Equal(t, "ok.png", result.Uploaded[0].Filename)
+	reasons := map[string]string{}
+	for _, r := range result.Rejected {
+		reasons[r.Filename] = r.Reason
+	}
+	assert.Equal(t, "file size 5 exceeds maximum 4 bytes", reasons["big.png"])
+	assert.Equal(t, "could not be saved, try again later", reasons["down.png"])
+}
+
+func TestAttachmentService_Upload_StorageFailureIsLoggedWithItsCause(t *testing.T) {
+	core, logs := observer.New(zapcore.WarnLevel)
+	previous := logger.Logger
+	logger.Logger = zap.New(core)
+	t.Cleanup(func() { logger.Logger = previous })
+
+	uploadWithStorage(t, &perFileStorage{errs: map[string]error{"a.png": errors.New(s3Failure)}},
+		[]dto.AttachmentUploadFile{{Filename: "a.png", Data: []byte("x"), ContentType: "image/png"}})
+
+	entries := logs.All()
+	require.Len(t, entries, 1)
+	fields := entries[0].ContextMap()
+	assert.EqualValues(t, 1, fields["issueID"])
+	assert.Equal(t, "a.png", fields["filename"])
+	assert.True(t, strings.Contains(fmt.Sprint(fields["error"]), "RequestID: ABC123"), "the log keeps the full cause")
 }

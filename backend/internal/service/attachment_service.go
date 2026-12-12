@@ -2,10 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/sharique/mansooba/internal/domain"
 	"github.com/sharique/mansooba/internal/dto"
+	"github.com/sharique/mansooba/pkg/logger"
+	"go.uber.org/zap"
 )
 
 // maxAttachmentsPerIssue is the per-issue attachment cap (FR-011).
@@ -109,7 +113,7 @@ func (s *attachmentService) Upload(ctx context.Context, issueID, callerID uint, 
 		if err != nil {
 			result.Rejected = append(result.Rejected, dto.AttachmentRejection{
 				Filename: f.Filename,
-				Reason:   err.Error(),
+				Reason:   s.rejectionReason(issueID, f.Filename, err),
 			})
 			continue
 		}
@@ -250,4 +254,22 @@ func (s *attachmentService) toResponse(ctx context.Context, a *domain.Attachment
 		r.UploaderName = u.Name
 	}
 	return r
+}
+
+// fileFailedReason is what a person is told when storage could not write their
+// file, whatever the cause. The cause goes to the server log only: storage
+// errors can name the bucket, the endpoint and request ids.
+const fileFailedReason = "could not be saved, try again later"
+
+// rejectionReason turns an error from storage.Save into the text shown for a
+// rejected file. A file refused because of the file itself (size, type,
+// content) keeps its own message, which is safe to show; anything else is
+// logged in full and replaced by fileFailedReason.
+func (s *attachmentService) rejectionReason(issueID uint, filename string, err error) string {
+	if errors.Is(err, domain.ErrAttachmentRejected) {
+		return strings.TrimPrefix(err.Error(), domain.ErrAttachmentRejected.Error()+": ")
+	}
+	logger.Logger.Warn("attachment storage write failed",
+		zap.Uint("issueID", issueID), zap.String("filename", filename), zap.Error(err))
+	return fileFailedReason
 }

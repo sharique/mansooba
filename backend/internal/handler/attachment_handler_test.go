@@ -15,8 +15,12 @@ import (
 	"github.com/sharique/mansooba/internal/dto"
 	"github.com/sharique/mansooba/internal/handler"
 	"github.com/sharique/mansooba/internal/service"
+	"github.com/sharique/mansooba/pkg/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // ── stubAttachmentService ───────────────────────────────────────────────────
@@ -322,4 +326,63 @@ func TestAttachmentHandler_Delete_StorageUnavailableReturns502(t *testing.T) {
 	he, ok := err.(*echo.HTTPError)
 	require.True(t, ok)
 	assert.Equal(t, http.StatusBadGateway, he.Code)
+}
+
+// ── storage failures never put storage text in the answer ────────────────────
+
+const storageText = "operation error S3: GetObject, https response error StatusCode: 403, RequestID: ABC123, bucket mansooba-attachments"
+
+func assertNoStorageText(t *testing.T, he *echo.HTTPError) {
+	t.Helper()
+	assert.Equal(t, http.StatusBadGateway, he.Code)
+	assert.Equal(t, "storage temporarily unavailable, please try again", he.Message)
+}
+
+func TestAttachmentHandler_Download_StorageFailureAnswerHasNoStorageText(t *testing.T) {
+	svc := &stubAttachmentService{
+		downloadFn: func(issueID, attachmentID, callerID uint) (string, string, error) {
+			return "", "", errors.Join(domain.ErrAttachmentStorageUnavailable, errors.New(storageText))
+		},
+	}
+	c, rec := newAttachmentEchoCtx(http.MethodGet, "/api/v1/issues/1/attachments/5/download", "1", "5")
+
+	err := handler.NewAttachmentHandler(svc).Download(c)
+	he, ok := err.(*echo.HTTPError)
+	require.True(t, ok)
+	assertNoStorageText(t, he)
+	assert.NotContains(t, rec.Body.String(), "RequestID")
+}
+
+func TestAttachmentHandler_Delete_StorageFailureAnswerHasNoStorageText(t *testing.T) {
+	svc := &stubAttachmentService{
+		deleteFn: func(issueID, attachmentID, callerID uint) error {
+			return errors.Join(domain.ErrAttachmentStorageUnavailable, errors.New(storageText))
+		},
+	}
+	c, rec := newAttachmentEchoCtx(http.MethodDelete, "/api/v1/issues/1/attachments/5", "1", "5")
+
+	err := handler.NewAttachmentHandler(svc).Delete(c)
+	he, ok := err.(*echo.HTTPError)
+	require.True(t, ok)
+	assertNoStorageText(t, he)
+	assert.NotContains(t, rec.Body.String(), "RequestID")
+}
+
+func TestAttachmentHandler_Download_FailureIsLoggedWithItsCause(t *testing.T) {
+	core, logs := observer.New(zapcore.InfoLevel)
+	previous := logger.Logger
+	logger.Logger = zap.New(core)
+	t.Cleanup(func() { logger.Logger = previous })
+
+	svc := &stubAttachmentService{
+		downloadFn: func(issueID, attachmentID, callerID uint) (string, string, error) {
+			return "", "", errors.Join(domain.ErrAttachmentStorageUnavailable, errors.New(storageText))
+		},
+	}
+	c, _ := newAttachmentEchoCtx(http.MethodGet, "/api/v1/issues/1/attachments/5/download", "1", "5")
+	_ = handler.NewAttachmentHandler(svc).Download(c)
+
+	entries := logs.FilterMessage("attachment download failed").All()
+	require.Len(t, entries, 1)
+	assert.Contains(t, entries[0].ContextMap()["error"], "RequestID: ABC123")
 }

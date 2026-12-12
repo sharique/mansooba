@@ -142,6 +142,7 @@ func (h *AttachmentHandler) Download(c *echo.Context) error {
 
 	url, filename, err := h.svc.GenerateDownloadURL(c.Request().Context(), issueID, aid, callerID)
 	if err != nil {
+		logger.Logger.Info("attachment download failed", zap.Uint("issueID", issueID), zap.Uint("attachmentID", aid), zap.Uint("callerID", callerID), zap.Error(err))
 		return mapAttachmentError(err)
 	}
 	return c.JSON(http.StatusOK, dto.AttachmentDownloadResponse{URL: url, Filename: filename})

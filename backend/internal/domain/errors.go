@@ -54,6 +54,10 @@ var (
 	// it to HTTP 502, distinct from a per-file rejection reason on upload.
 	ErrAttachmentCapReached         = errors.New("attachment cap reached")
 	ErrAttachmentStorageUnavailable = errors.New("attachment storage unavailable")
+	// ErrAttachmentRejected marks a file refused because of the file itself
+	// (too large, type not accepted, content does not match its type). Its
+	// message is safe to show to the client, unlike a storage failure.
+	ErrAttachmentRejected = errors.New("attachment rejected")
 
 	// Avatar errors (feature 014). ErrAvatarStorageUnavailable wraps S3
 	// failures on upload/delete — handlers map it to HTTP 502 with a generic

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sharique/mansooba/internal/domain"
 	"github.com/sharique/mansooba/internal/pkg/attachmentstorage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -90,6 +91,7 @@ func TestSave_OversizedFileRejected(t *testing.T) {
 	_, err := s.Save(context.Background(), "PROJ/PROJ-1", "big.png", big, "image/png")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "size")
+	assert.ErrorIs(t, err, domain.ErrAttachmentRejected)
 }
 
 func TestSave_WrongContentTypeRejected(t *testing.T) {
@@ -97,6 +99,7 @@ func TestSave_WrongContentTypeRejected(t *testing.T) {
 	data := []byte("this is not an image")
 	_, err := s.Save(context.Background(), "PROJ/PROJ-1", "hack.png", data, "image/png")
 	require.Error(t, err)
+	assert.ErrorIs(t, err, domain.ErrAttachmentRejected)
 }
 
 func TestSave_DisallowedTypeRejected(t *testing.T) {
@@ -104,6 +107,21 @@ func TestSave_DisallowedTypeRejected(t *testing.T) {
 	exe := []byte("MZ\x90\x00\x03\x00\x00\x00") // PE/EXE magic bytes
 	_, err := s.Save(context.Background(), "PROJ/PROJ-1", "malware.exe", exe, "application/x-msdownload")
 	require.Error(t, err)
+	assert.ErrorIs(t, err, domain.ErrAttachmentRejected)
+}
+
+// A failed write to storage is not the person's doing: it must not carry the
+// marker whose message is shown to them.
+func TestSave_StorageWriteFailureIsNotMarkedAsRejected(t *testing.T) {
+	newStorage(t) // fails the test with instructions if LocalStack is not running
+	cfg := testConfig()
+	cfg.Bucket = "no-such-bucket-for-the-test"
+	s, err := attachmentstorage.New(cfg)
+	require.NoError(t, err)
+
+	_, err = s.Save(context.Background(), "PROJ/PROJ-1", "screenshot.png", minimalPNG, "image/png")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, domain.ErrAttachmentRejected)
 }
 
 func TestSave_OOXMLDeclaredAsZipSignatureAccepted(t *testing.T) {
@@ -126,6 +144,7 @@ func TestSave_OLESignatureDeclaredAsWrongLegacyOfficeTypeRejected(t *testing.T) 
 	_, err := s.Save(context.Background(), "PROJ/PROJ-1", "fake.docx",
 		minimalOLE, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 	require.Error(t, err)
+	assert.ErrorIs(t, err, domain.ErrAttachmentRejected)
 }
 
 func TestSave_TwoFilesSameFilenameGetDistinctKeys(t *testing.T) {

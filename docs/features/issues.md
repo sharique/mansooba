@@ -70,6 +70,10 @@ Status transitions are unconstrained — any status can be set directly from any
   a mismatch (e.g. a `.png` that isn't actually a PNG) is rejected
 - Limits: 10 MB per file, 20 attachments per issue (both server-side, not configurable
   from the UI)
+- A file refused because of the file itself (too large, type not accepted, content does not
+  match its type) is reported with that reason. A file the storage service failed to write
+  is reported as "could not be saved, try again later"; the cause (bucket, endpoint,
+  request id) is only in the server log, never in the answer
 - Download returns a short-lived presigned S3 URL as JSON, not a redirect — a redirect
   can't carry this app's Bearer auth header, and a script-initiated `fetch` can't read a
   cross-origin redirect's `Location` either. Project membership is checked *before* the
